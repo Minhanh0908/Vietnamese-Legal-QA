@@ -48,11 +48,11 @@ def test_fusion_degrades_when_one_leg_fails(monkeypatch):
         def search(self, query, limit):
             return [{"chunk_id": "bge", "score": 0.8}]
 
+    def broken_bm25(query, top_k):
+        raise RuntimeError("bm25 down")
+
     monkeypatch.setattr(combine_search, "_get_bge", lambda: FakeBGE())
-    monkeypatch.setattr(
-        combine_search, "search_bm25",
-        lambda query, top_k: (_ for _ in ()).throw(RuntimeError("bm25 down")),
-    )
+    monkeypatch.setattr(combine_search, "search_bm25", broken_bm25)
 
     results = combine_search.CombinedSearch().search("question")
 
@@ -121,9 +121,11 @@ def test_parse_llm_response_ignores_bad_used_chunks():
 
 
 def test_detect_route_defaults_to_legal_on_router_failure(monkeypatch):
+    def broken_openai(*args, **kwargs):
+        raise LLMError("offline")
+
     monkeypatch.setattr(
-        "brain._call_openai",
-        lambda *args, **kwargs: (_ for _ in ()).throw(LLMError("offline")),
+        "brain._call_openai", broken_openai,
     )
 
     assert detect_route([], "legal question") == "legal"

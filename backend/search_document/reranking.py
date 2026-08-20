@@ -58,17 +58,17 @@ class BGEReranker:
         reranked = []
         unmatched = 0
         for r in results:
-            if not isinstance(r, dict) or "document" not in r or "score" not in r:
-                try:
-                    raise ValueError("reranker result is missing document or score")
-                except ValueError as e:
-                    logger.error("Reranker returned an invalid result: %s", e, exc_info=True)
-                    raise RerankError("Reranker returned an invalid result") from e
-            try:
-                doc = content_to_doc.get(r["document"])
-            except (TypeError, ValueError) as e:
-                logger.error("Reranker result has an invalid document: %s", e, exc_info=True)
-                raise RerankError("Reranker returned an invalid result") from e
+            if (
+                not isinstance(r, dict)
+                or "document" not in r
+                or "score" not in r
+                or not isinstance(r.get("document"), str)
+            ):
+                logger.error("Reranker result is missing a string document or score")
+                raise RerankError(
+                    "Reranker result is missing a string document or score"
+                )
+            doc = content_to_doc.get(r["document"])
             if doc is None:
                 unmatched += 1
                 continue
@@ -79,13 +79,8 @@ class BGEReranker:
         if unmatched:
             logger.warning("Skipped %d unmatched reranker results", unmatched)
         if results and not reranked:
-            try:
-                raise ValueError("all reranker results were unmatched")
-            except ValueError as e:
-                logger.error("Reranker returned no matching input documents", exc_info=True)
-                raise RerankError(
-                    "Reranker results did not match input documents"
-                ) from e
+            logger.error("Reranker returned no matching input documents")
+            raise RerankError("Reranker results did not match input documents")
 
         logger.info(f"Reranker: {len(docs)} → top {len(reranked)}")
         return reranked

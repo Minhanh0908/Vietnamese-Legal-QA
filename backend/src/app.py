@@ -201,13 +201,9 @@ logger = logging.getLogger(__name__)
 # --- Khởi tạo một lần khi server start ---
 _retriever = CombinedSearch()
 _reranker  = BGEReranker()
+validate_startup_config()
 
 app = FastAPI(title="Legal QA API", version="2.1")
-
-
-@app.on_event("startup")
-def check_startup_config():
-    validate_startup_config()
 
 
 @app.exception_handler(AppError)

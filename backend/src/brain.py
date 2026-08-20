@@ -585,14 +585,18 @@ def _parse_llm_response(raw: str, docs: List[Dict]) -> Tuple[str, List[Dict]]:
         return raw, docs
 
     if not isinstance(parsed, dict):
-        error = ValueError("parsed JSON is not an object")
-        logger.warning("JSON response validation failed (%s), using raw fallback", error)
+        logger.warning(
+            "JSON response validation failed (%s), using raw fallback",
+            "parsed JSON is not an object",
+        )
         return raw, docs
 
     answer = parsed.get("answer")
     if not isinstance(answer, str) or not answer.strip():
-        error = ValueError("answer is missing or not a non-empty string")
-        logger.warning("JSON response validation failed (%s), using raw fallback", error)
+        logger.warning(
+            "JSON response validation failed (%s), using raw fallback",
+            "answer is missing or not a non-empty string",
+        )
         return raw, docs
 
     used_indices = parsed.get("used_chunks", [])
