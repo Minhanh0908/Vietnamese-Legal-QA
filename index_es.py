@@ -90,7 +90,7 @@ total_indexed = 0
 for i in tqdm(range(0, len(chunks), BATCH_SIZE), desc="Indexing"):
     batch = chunks[i:i + BATCH_SIZE]
     actions = [build_doc(item) for item in batch]
-    indexed, failed = bulk(es, actions)
+    indexed, failed = bulk(es, actions, raise_on_error=False)
     total_indexed += indexed
     failed_count = failed if isinstance(failed, int) else len(failed)
     if failed_count:
