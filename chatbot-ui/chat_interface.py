@@ -4,15 +4,21 @@ chat_interface.py — v5
 - Markdown render đúng cho câu trả lời
 """
 
+import html
+import os
 import re
 import time
 import uuid
 import requests
-from urllib.parse import urlparse
+from urllib.parse import urlparse, quote
 import streamlit as st
 
-BACKEND_URL = "http://localhost:8002"
-BOT_ID      = "bot_Legal_VN"
+BACKEND_URL     = os.getenv("BACKEND_URL", "http://localhost:8002").rstrip("/")
+BACKEND_API_KEY = os.getenv("BACKEND_API_KEY", "")
+BOT_ID          = "bot_Legal_VN"
+
+# Chỉ cho phép link http(s) — chặn javascript:/data: từ payload trả về
+_ALLOWED_URL_SCHEMES = ("http", "https")
 
 st.set_page_config(
     page_title="Trợ lý Hành chính công",
@@ -106,9 +112,11 @@ def now_str(): return time.strftime("%H:%M")
 
 def call_chat(message):
     try:
+        headers = {"X-API-Key": BACKEND_API_KEY} if BACKEND_API_KEY else {}
         r = requests.post(
             f"{BACKEND_URL}/chat/complete",
             json={"bot_id": BOT_ID, "user_id": st.session_state.user_id, "message": message},
+            headers=headers,
             timeout=120,
         )
         r.raise_for_status()
@@ -118,6 +126,18 @@ def call_chat(message):
     except Exception as e:
         return {"content": f"⚠️ Lỗi kết nối: {e}", "sources": []}
 
+def safe_url(url):
+    """Trả về URL nếu là http(s) hợp lệ, ngược lại trả về rỗng."""
+    if not url:
+        return ""
+    try:
+        parsed = urlparse(url.strip())
+    except Exception:
+        return ""
+    if parsed.scheme.lower() not in _ALLOWED_URL_SCHEMES or not parsed.netloc:
+        return ""
+    return url.strip()
+
 def get_domain(url):
     try: return urlparse(url).netloc.replace("www.", "")
     except: return ""
@@ -125,7 +145,7 @@ def get_domain(url):
 def get_favicon(url):
     try:
         domain = urlparse(url).netloc
-        return f"https://www.google.com/s2/favicons?domain={domain}&sz=32"
+        return f"https://www.google.com/s2/favicons?domain={quote(domain, safe='')}&sz=32"
     except: return ""
 
 def clean_law_title(title):
@@ -162,13 +182,16 @@ def render_sources(sources):
     st.markdown(f'<div class="src-header">Nguồn trích dẫn ({len(unique)})</div>', unsafe_allow_html=True)
     cards = '<div class="src-grid">'
     for s in unique:
-        url    = s.get("url","") or "#"
-        title  = clean_law_title(s.get("law_title",""))
-        domain = get_domain(url) if url != "#" else ""
-        fav    = get_favicon(url) if url != "#" else ""
+        url    = safe_url(s.get("url",""))
+        title  = html.escape(clean_law_title(s.get("law_title","")))
+        domain = html.escape(get_domain(url)) if url else ""
+        fav    = html.escape(get_favicon(url), quote=True) if url else ""
         fav_html = f'<img class="src-favicon" src="{fav}" onerror="this.style.display=\'none\'">' if fav else ""
-        tag_o = f'<a class="src-card" href="{url}" target="_blank" rel="noopener">' if url != "#" else '<div class="src-card">'
-        tag_c = "</a>" if url != "#" else "</div>"
+        tag_o = (
+            f'<a class="src-card" href="{html.escape(url, quote=True)}" target="_blank" rel="noopener noreferrer">'
+            if url else '<div class="src-card">'
+        )
+        tag_c = "</a>" if url else "</div>"
         cards += f"""
         {tag_o}
             {fav_html}
@@ -204,11 +227,11 @@ with st.sidebar:
     user_msgs = [m for m in st.session_state.messages if m["role"] == "user"]
     if user_msgs:
         for m in reversed(user_msgs[-8:]):
-            preview = m["content"][:32] + ("…" if len(m["content"]) > 32 else "")
+            preview = html.escape(m["content"][:32] + ("…" if len(m["content"]) > 32 else ""))
             st.markdown(f"""<div style="padding:7px 10px;border-radius:6px;margin-bottom:2px">
                 <div style="font-size:12px;color:rgba(255,255,255,0.7);
                             white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{preview}</div>
-                <div style="font-size:10px;color:rgba(255,255,255,0.25);margin-top:1px">{m.get('ts','')}</div>
+                <div style="font-size:10px;color:rgba(255,255,255,0.25);margin-top:1px">{html.escape(m.get('ts',''))}</div>
             </div>""", unsafe_allow_html=True)
     else:
         st.markdown('<div style="font-size:11px;color:rgba(255,255,255,0.2);padding:6px 10px;font-style:italic">Chưa có lịch sử</div>', unsafe_allow_html=True)
@@ -235,7 +258,7 @@ if not st.session_state.messages:
 else:
     for msg in st.session_state.messages:
         if msg["role"] == "user":
-            content = msg["content"].replace("<","&lt;").replace(">","&gt;")
+            content = html.escape(msg["content"])
             st.markdown(f'<div class="msg-user"><div class="bubble-user">{content}</div></div>',
                         unsafe_allow_html=True)
             st.markdown(f'<div class="meta-user">{msg.get("ts","")}</div>', unsafe_allow_html=True)
