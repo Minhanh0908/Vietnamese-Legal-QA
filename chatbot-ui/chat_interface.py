@@ -115,18 +115,34 @@ def call_chat(message):
         return r.json()
     except requests.Timeout:
         return {"content": "⚠️ Server xử lý quá lâu, vui lòng thử lại.", "sources": []}
-    except Exception as e:
-        return {"content": f"⚠️ Lỗi kết nối: {e}", "sources": []}
+    except requests.ConnectionError:
+        return {"content": "⚠️ Không thể kết nối đến máy chủ, vui lòng thử lại.", "sources": []}
+    except requests.HTTPError as e:
+        detail = ""
+        if e.response is not None:
+            try:
+                body = e.response.json()
+                detail = body.get("detail", "") if isinstance(body, dict) else ""
+            except ValueError:
+                detail = ""
+        return {
+            "content": f"⚠️ Máy chủ không thể xử lý yêu cầu{': ' + detail if detail else ', vui lòng thử lại.'}",
+            "sources": [],
+        }
+    except ValueError:
+        return {"content": "⚠️ Máy chủ trả về dữ liệu không hợp lệ, vui lòng thử lại.", "sources": []}
+    except Exception:
+        return {"content": "⚠️ Đã xảy ra lỗi khi kết nối máy chủ, vui lòng thử lại.", "sources": []}
 
 def get_domain(url):
     try: return urlparse(url).netloc.replace("www.", "")
-    except: return ""
+    except (AttributeError, TypeError, ValueError): return ""
 
 def get_favicon(url):
     try:
         domain = urlparse(url).netloc
         return f"https://www.google.com/s2/favicons?domain={domain}&sz=32"
-    except: return ""
+    except (AttributeError, TypeError, ValueError): return ""
 
 def clean_law_title(title):
     if not title: return "ĐIỀU LUẬT LIÊN QUAN"

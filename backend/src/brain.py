@@ -350,14 +350,22 @@ from config import (
     OPENAI_API_KEY, OPENAI_MODEL,
     LLM_BASE_URL, LLM_API_KEY, LLM_MODEL_NAME, LLM_MAX_TOKENS, LLM_TEMPERATURE,
 )
+from errors import LLMError
 
 logger = logging.getLogger(__name__)
 
 # --- OpenAI client: router + query rewrite + chitchat fallback ---
-_openai = OpenAI(api_key=OPENAI_API_KEY)
+_openai = OpenAI(api_key=OPENAI_API_KEY) if OPENAI_API_KEY else None
 
 # --- Qwen client: answer generation (vLLM, OpenAI-compatible) ---
 _qwen = OpenAI(base_url=LLM_BASE_URL, api_key=LLM_API_KEY)
+
+
+def validate_startup_config() -> None:
+    if not OPENAI_API_KEY:
+        raise RuntimeError(
+            "OPENAI_API_KEY is not configured. Set OPENAI_API_KEY before starting the backend."
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -366,16 +374,21 @@ _qwen = OpenAI(base_url=LLM_BASE_URL, api_key=LLM_API_KEY)
 
 def _call_openai(messages: list, max_tokens: int = 256) -> str:
     try:
+        if _openai is None:
+            raise RuntimeError("OPENAI_API_KEY is not configured")
         r = _openai.chat.completions.create(
             model=OPENAI_MODEL,
             messages=messages,
             max_tokens=max_tokens,
             temperature=0.0,
         )
-        return r.choices[0].message.content.strip()
+        content = r.choices[0].message.content
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("OpenAI response has no non-empty message content")
+        return content.strip()
     except Exception as e:
-        logger.error("OpenAI error: %s", e)
-        return ""
+        logger.error("OpenAI error: %s", e, exc_info=True)
+        raise LLMError("OpenAI call failed") from e
 
 
 def _call_qwen(messages: list, max_tokens: int = LLM_MAX_TOKENS) -> str:
@@ -386,10 +399,13 @@ def _call_qwen(messages: list, max_tokens: int = LLM_MAX_TOKENS) -> str:
             max_tokens=max_tokens,
             temperature=LLM_TEMPERATURE,
         )
-        return r.choices[0].message.content.strip()
+        content = r.choices[0].message.content
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("Qwen response has no non-empty message content")
+        return content.strip()
     except Exception as e:
-        logger.error("Qwen error: %s", e)
-        return ""
+        logger.error("Qwen error: %s", e, exc_info=True)
+        raise LLMError("Qwen call failed") from e
 
 
 def _fmt_history(history: list) -> str:
@@ -421,11 +437,15 @@ QUAN TRỌNG: Chỉ trả về đúng 1 từ duy nhất, không giải thích, k
 
 def detect_route(history: list, question: str) -> str:
     prompt = _ROUTE_PROMPT.format(history=_fmt_history(history), question=question)
-    result = _call_openai(
-        [{"role": "system", "content": "Bạn là bộ phân loại câu hỏi. Chỉ trả về 1 từ duy nhất."},
-         {"role": "user",   "content": prompt}],
-        max_tokens=10,
-    ).lower().strip()
+    try:
+        result = _call_openai(
+            [{"role": "system", "content": "Bạn là bộ phân loại câu hỏi. Chỉ trả về 1 từ duy nhất."},
+             {"role": "user",   "content": prompt}],
+            max_tokens=10,
+        ).lower().strip()
+    except LLMError as e:
+        logger.error("Router failed, defaulting to legal: %s", e, exc_info=True)
+        return "legal"
 
     # Log raw để dễ debug
     logger.info("Router raw='%s' | Q='%s'", result, question[:60])
@@ -474,12 +494,16 @@ Câu hỏi viết lại:"""
 
 def rewrite_query(history: list, question: str) -> str:
     prompt = _REWRITE_PROMPT.format(history=_fmt_history(history), question=question)
-    rewritten = _call_openai(
-        [{"role": "system", "content": "Bạn là trợ lý hỏi đáp pháp luật Việt Nam."},
-         {"role": "user",   "content": prompt}],
-        max_tokens=256,
-    )
-    result = rewritten or question
+    try:
+        rewritten = _call_openai(
+            [{"role": "system", "content": "Bạn là trợ lý hỏi đáp pháp luật Việt Nam."},
+             {"role": "user",   "content": prompt}],
+            max_tokens=256,
+        )
+        result = rewritten or question
+    except LLMError as e:
+        logger.warning("Rewrite failed, using original question: %s", e, exc_info=True)
+        result = question
     logger.info("Rewrite: '%s' → '%s'", question, result)
     return result
 
@@ -555,25 +579,39 @@ def _parse_llm_response(raw: str, docs: List[Dict]) -> Tuple[str, List[Dict]]:
 
     try:
         parsed = json.loads(cleaned)
-        answer = parsed.get("answer", "").strip()
-        used_indices = parsed.get("used_chunks", [])
-
-        # Filter docs theo index 1-based
-        used_docs = []
-        for idx in used_indices:
-            if isinstance(idx, int) and 1 <= idx <= len(docs):
-                used_docs.append(docs[idx - 1])
-
-        if not answer:
-            raise ValueError("Empty answer field")
-
-        logger.info("Parsed OK | used_chunks=%s", used_indices)
-        return answer, used_docs
-
-    except Exception as e:
+    except (TypeError, ValueError) as e:
         logger.warning("JSON parse failed (%s), using raw fallback", e)
         logger.warning("Cleaned text was: %s", cleaned[:200])
         return raw, docs
+
+    if not isinstance(parsed, dict):
+        error = ValueError("parsed JSON is not an object")
+        logger.warning("JSON response validation failed (%s), using raw fallback", error)
+        return raw, docs
+
+    answer = parsed.get("answer")
+    if not isinstance(answer, str) or not answer.strip():
+        error = ValueError("answer is missing or not a non-empty string")
+        logger.warning("JSON response validation failed (%s), using raw fallback", error)
+        return raw, docs
+
+    used_indices = parsed.get("used_chunks", [])
+    used_docs = []
+    invalid_count = 0
+    if not isinstance(used_indices, list):
+        logger.warning("Ignoring used_chunks because it is not a list")
+        used_indices = []
+    else:
+        for idx in used_indices:
+            if isinstance(idx, bool) or not isinstance(idx, int) or not 1 <= idx <= len(docs):
+                invalid_count += 1
+                continue
+            used_docs.append(docs[idx - 1])
+    if invalid_count:
+        logger.warning("Ignored %d invalid used_chunks entries", invalid_count)
+
+    logger.info("Parsed OK | used_chunks=%s", used_indices)
+    return answer.strip(), used_docs
 
 
 def _call_llm_with_fallback(
@@ -596,7 +634,16 @@ def _call_llm_with_fallback(
         (answer_text, used_docs)
     """
     # 1. Thử Qwen
-    raw = _call_qwen(messages, max_tokens=LLM_MAX_TOKENS)
+    qwen_error = None
+    try:
+        raw = _call_qwen(messages, max_tokens=LLM_MAX_TOKENS)
+    except LLMError as e:
+        qwen_error = e
+        raw = ""
+        logger.warning(
+            "[%s] Qwen failed, falling back to OpenAI: %s",
+            source, e, exc_info=True,
+        )
     logger.info("[%s] Raw output (len=%d):\n%s", source, len(raw), raw[:500])
 
     if raw:
@@ -611,10 +658,21 @@ def _call_llm_with_fallback(
             return answer, used_docs
 
     # 2. Qwen trả về rỗng hoặc lỗi → fallback OpenAI
-    logger.warning("[%s] Qwen failed or empty, falling back to OpenAI for legal answer", source)
+    if qwen_error is None:
+        logger.warning(
+            "[%s] Qwen returned empty output, falling back to OpenAI for legal answer",
+            source,
+        )
 
     # OpenAI dùng max_tokens=1024 để tiết kiệm chi phí
-    raw_fb = _call_openai(messages, max_tokens=1024)
+    try:
+        raw_fb = _call_openai(messages, max_tokens=1024)
+    except LLMError as e:
+        logger.error(
+            "[%s] OpenAI fallback failed: %s",
+            source, e, exc_info=True,
+        )
+        raw_fb = ""
     logger.info("[OpenAI-fallback] Raw output (len=%d):\n%s", len(raw_fb), raw_fb[:500])
 
     if raw_fb:
@@ -688,18 +746,29 @@ _CHITCHAT_DEFAULT = (
 
 def chitchat_answer(question: str) -> str:
     # 1. Thử Qwen trước
-    result = _call_qwen([
-        {"role": "system", "content": _CHITCHAT_SYSTEM},
-        {"role": "user",   "content": question},
-    ])
+    qwen_error = None
+    try:
+        result = _call_qwen([
+            {"role": "system", "content": _CHITCHAT_SYSTEM},
+            {"role": "user",   "content": question},
+        ])
+    except LLMError as e:
+        qwen_error = e
+        logger.warning("Qwen failed for chitchat, falling back to OpenAI: %s", e, exc_info=True)
+        result = ""
 
     # 2. Nếu Qwen lỗi (500, timeout...) → fallback sang OpenAI
     if not result:
-        logger.warning("Qwen failed for chitchat, falling back to OpenAI")
-        result = _call_openai([
-            {"role": "system", "content": _CHITCHAT_SYSTEM},
-            {"role": "user",   "content": question},
-        ], max_tokens=256)
+        if qwen_error is None:
+            logger.warning("Qwen returned empty output for chitchat, falling back to OpenAI")
+        try:
+            result = _call_openai([
+                {"role": "system", "content": _CHITCHAT_SYSTEM},
+                {"role": "user",   "content": question},
+            ], max_tokens=256)
+        except LLMError as e:
+            logger.error("OpenAI fallback failed for chitchat: %s", e, exc_info=True)
+            result = ""
 
     # 3. Nếu cả 2 đều lỗi → dùng hardcode theo từ khóa
     if not result:

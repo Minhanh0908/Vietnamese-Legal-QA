@@ -12,6 +12,7 @@ from elasticsearch import Elasticsearch
 from underthesea import word_tokenize
 
 from config import ES_HOST, ES_INDEX
+from errors import RetrievalError
 
 logger = logging.getLogger("bm25_search")
 
@@ -22,10 +23,18 @@ _es_client: Elasticsearch = None
 def _get_client() -> Elasticsearch:
     global _es_client
     if _es_client is None:
-        _es_client = Elasticsearch(ES_HOST, request_timeout=30)
-        if not _es_client.ping():
-            raise ConnectionError(f"Cannot connect to Elasticsearch at {ES_HOST}")
-        logger.info("Elasticsearch connected ✓")
+        try:
+            client = Elasticsearch(ES_HOST, request_timeout=30)
+            if not client.ping():
+                raise ConnectionError(f"Cannot connect to Elasticsearch at {ES_HOST}")
+            _es_client = client
+            logger.info("Elasticsearch connected ✓")
+        except Exception as e:
+            _es_client = None
+            logger.error("Elasticsearch connection error: %s", e, exc_info=True)
+            raise RetrievalError(
+                f"Elasticsearch connection failed for host {ES_HOST}"
+            ) from e
     return _es_client
 
 
@@ -45,37 +54,56 @@ def search_bm25(query: str, top_k: int = 100) -> List[Dict]:
     Returns:
         list[dict]: rank, score, law_id, chunk_id, law_title, path, content, url
     """
-    es = _get_client()
-    processed = _preprocess(query)
+    try:
+        es = _get_client()
+        processed = _preprocess(query)
 
-    response = es.search(
-        index=ES_INDEX,
-        body={
-            "query": {
-                "match": {
-                    "search_text": {
-                        "query": processed,
-                        "operator": "or",
+        response = es.search(
+            index=ES_INDEX,
+            body={
+                "query": {
+                    "match": {
+                        "search_text": {
+                            "query": processed,
+                            "operator": "or",
+                        }
                     }
-                }
+                },
+                "size": top_k,
             },
-            "size": top_k,
-        },
-    )
+        )
 
-    results = []
-    for rank, hit in enumerate(response["hits"]["hits"], 1):
-        src = hit["_source"]
-        results.append({
-            "rank":      rank,
-            "score":     hit["_score"],
-            "law_id":    src.get("law_id", ""),
-            "chunk_id":  src.get("chunk_id", ""),
-            "law_title": src.get("law_title", ""),
-            "path":      src.get("path_string", ""),
-            "content":   src.get("content", ""),
-            "url":       src.get("url", ""),
-        })
+        if not isinstance(response, dict):
+            raise ValueError("Elasticsearch response is not an object")
+        hits_data = response.get("hits")
+        if not isinstance(hits_data, dict) or not isinstance(hits_data.get("hits"), list):
+            raise ValueError("Elasticsearch response has an invalid hits shape")
 
-    logger.info("BM25 search: %d results", len(results))
-    return results
+        results = []
+        for rank, hit in enumerate(hits_data["hits"], 1):
+            if not isinstance(hit, dict):
+                raise ValueError("Elasticsearch hit is not an object")
+            src = hit.get("_source") or {}
+            results.append({
+                "rank":      rank,
+                "score":     hit.get("_score", 0),
+                "law_id":    src.get("law_id", ""),
+                "chunk_id":  src.get("chunk_id", ""),
+                "law_title": src.get("law_title", ""),
+                "path":      src.get("path_string", ""),
+                "content":   src.get("content", ""),
+                "url":        src.get("url", ""),
+            })
+
+        logger.info("BM25 search: %d results", len(results))
+        return results
+    except RetrievalError:
+        raise
+    except Exception as e:
+        logger.error(
+            "Elasticsearch search error for index %s at %s: %s",
+            ES_INDEX, ES_HOST, e, exc_info=True,
+        )
+        raise RetrievalError(
+            f"Elasticsearch search failed for index {ES_INDEX} at {ES_HOST}"
+        ) from e
