@@ -11,6 +11,7 @@ Hệ thống hỏi đáp tự động về thủ tục hành chính và văn b�
 - [Cấu trúc thư mục](#cấu-trúc-thư-mục)
 - [Cài đặt & chạy thử](#cài-đặt--chạy-thử)
 - [API](#api)
+- [Kiểm thử (unit tests)](#kiểm-thử-unit-tests)
 - [Công nghệ sử dụng](#công-nghệ-sử-dụng)
 
 ## Tính năng chính
@@ -121,6 +122,7 @@ Vietnamese-Legal-QA/
 │   ├── chat_interface.py        # Giao diện chat Streamlit
 │   ├── requirements.txt
 │   └── entrypoint.sh
+├── tests/                       # Unit test (pytest), mock toàn bộ dịch vụ ngoài
 ├── docker-compose.infra.yml     # Redis + MongoDB + Elasticsearch
 ├── index_es.py                  # Script index kho văn bản pháp luật vào Elasticsearch (chạy offline)
 ├── start_local.sh               # Script khởi động toàn bộ hệ thống (infra + backend + UI)
@@ -226,6 +228,16 @@ Ví dụ gọi `/chat/complete`:
 curl -X POST http://localhost:8002/chat/complete \
   -H "Content-Type: application/json" \
   -d '{"bot_id": "bot_Legal_VN", "user_id": "demo-user", "message": "Thủ tục đăng ký kết hôn cần giấy tờ gì?"}'
+```
+
+## Kiểm thử (unit tests)
+
+Bộ unit test dùng `pytest`, mock toàn bộ dịch vụ ngoài (OpenAI, vLLM, Qdrant, Elasticsearch, MongoDB, Redis) nên chạy được offline, không cần hạ tầng.
+
+```bash
+pip install -r backend/requirements-dev.txt
+pytest                                                        # chạy toàn bộ test
+pytest --cov=backend --cov=chatbot-ui --cov-report=term-missing   # kèm báo cáo coverage
 ```
 
 ## Công nghệ sử dụng
