@@ -1,0 +1,31 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          # Unit tests mock every external service and stub streamlit /
+          # underthesea, so only lightweight client libraries are needed —
+          # not the ML/serving stack.
+          pip install \
+            fastapi uvicorn pydantic python-dotenv openai qdrant-client \
+            elasticsearch pymongo redis requests \
+            pytest pytest-cov httpx
+
+      - name: Run tests
+        run: pytest --cov=backend --cov=chatbot-ui --cov-report=term-missing
