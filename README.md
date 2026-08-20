@@ -177,9 +177,23 @@ TOP_K_SEARCH=30
 TOP_K_RERANK=5
 
 # App
-APP_HOST=0.0.0.0
+APP_HOST=127.0.0.1
 APP_PORT=8002
+
+# Bảo mật
+# API_KEY: bắt buộc client gửi header X-API-Key. Để rỗng = không xác thực (chỉ dùng khi chạy loopback).
+API_KEY=
+# Bật Swagger UI (/docs, /redoc, /openapi.json) — nên tắt ở môi trường thật
+ENABLE_DOCS=false
+# Bật endpoint debug /retrieval — nên tắt ở môi trường thật
+ENABLE_DEBUG_ENDPOINTS=false
+# Giới hạn input
+MAX_MESSAGE_LENGTH=2000
+MAX_TOP_K_SEARCH=100
+MAX_TOP_K_RERANK=20
 ```
+
+> **Lưu ý bảo mật**: Redis/MongoDB/Elasticsearch trong `docker-compose.infra.yml` chạy không có xác thực nên chỉ được publish trên `127.0.0.1`. Nếu triển khai ra mạng, phải bật xác thực cho từng service, đặt `API_KEY` cho backend và đặt backend/UI sau reverse proxy có TLS.
 
 ### 2. Khởi động hạ tầng dữ liệu
 
@@ -199,7 +213,7 @@ python index_es.py   # chỉnh CHUNKS_PATH trỏ tới file dữ liệu chunk tr
 cd backend
 pip install -r requirements.txt --break-system-packages
 PYTHONPATH=. python src/app.py
-# API sẵn sàng tại http://localhost:8002 (docs: /docs)
+# API sẵn sàng tại http://localhost:8002 (docs: /docs — cần ENABLE_DOCS=true)
 ```
 
 ### 5. Chạy Chatbot UI
@@ -207,7 +221,9 @@ PYTHONPATH=. python src/app.py
 ```bash
 cd chatbot-ui
 pip install -r requirements.txt --break-system-packages
-streamlit run chat_interface.py --server.port 8501
+# Nếu backend đã đặt API_KEY thì truyền cùng giá trị qua BACKEND_API_KEY
+BACKEND_URL=http://localhost:8002 BACKEND_API_KEY= \
+    streamlit run chat_interface.py --server.port 8501 --server.address 127.0.0.1
 ```
 
 > Nếu dùng GPU cloud (RunPod) cho Qwen/BGE, có thể dùng script tổng `./start_local.sh` — script sẽ hỏi URL proxy hiện tại của pod, cập nhật `.env`, rồi khởi động lần lượt hạ tầng → backend → UI.
@@ -217,7 +233,7 @@ streamlit run chat_interface.py --server.port 8501
 | Method | Endpoint | Mô tả |
 |---|---|---|
 | `GET` | `/` | Health check |
-| `POST` | `/retrieval` | Chạy hybrid search + rerank, không qua LLM — dùng để debug/đánh giá riêng module truy xuất |
+| `POST` | `/retrieval` | Chạy hybrid search + rerank, không qua LLM — dùng để debug/đánh giá riêng module truy xuất (chỉ bật khi `ENABLE_DEBUG_ENDPOINTS=true`) |
 | `POST` | `/chat/complete` | Endpoint chính: định tuyến → (rewrite → truy xuất → rerank → sinh câu trả lời) hoặc chitchat, trả về `{role, content, sources}` |
 
 Ví dụ gọi `/chat/complete`:
@@ -225,6 +241,7 @@ Ví dụ gọi `/chat/complete`:
 ```bash
 curl -X POST http://localhost:8002/chat/complete \
   -H "Content-Type: application/json" \
+  -H "X-API-Key: $API_KEY" \
   -d '{"bot_id": "bot_Legal_VN", "user_id": "demo-user", "message": "Thủ tục đăng ký kết hôn cần giấy tờ gì?"}'
 ```
 

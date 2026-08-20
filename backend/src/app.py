@@ -178,17 +178,22 @@ Endpoints:
 """
 
 import logging
+import secrets
 from typing import Optional, List, Dict
 
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from fastapi import Depends, FastAPI, Header, HTTPException
+from pydantic import BaseModel, Field
 
 from utils import setup_logging
 from brain import detect_route, rewrite_query, generate_answer, chitchat_answer
 from search_document.combine_search import CombinedSearch
 from search_document.reranking import BGEReranker
 from history import get_or_create_conversation_id, save_message, load_recent_messages
-from config import TOP_K_SEARCH, TOP_K_RERANK, APP_HOST, APP_PORT
+from config import (
+    TOP_K_SEARCH, TOP_K_RERANK, APP_HOST, APP_PORT,
+    MAX_TOP_K_SEARCH, MAX_TOP_K_RERANK, MAX_MESSAGE_LENGTH,
+    API_KEY, ENABLE_DOCS, ENABLE_DEBUG_ENDPOINTS,
+)
 
 setup_logging()
 logger = logging.getLogger(__name__)
@@ -197,23 +202,50 @@ logger = logging.getLogger(__name__)
 _retriever = CombinedSearch()
 _reranker  = BGEReranker()
 
-app = FastAPI(title="Legal QA API", version="2.1")
+app = FastAPI(
+    title="Legal QA API",
+    version="2.1",
+    docs_url="/docs" if ENABLE_DOCS else None,
+    redoc_url="/redoc" if ENABLE_DOCS else None,
+    openapi_url="/openapi.json" if ENABLE_DOCS else None,
+)
+
+if not API_KEY:
+    logger.warning(
+        "API_KEY chưa được cấu hình — các endpoint không được bảo vệ. "
+        "Chỉ chạy như vậy trên loopback (APP_HOST=127.0.0.1)."
+    )
+
+
+# ---------------------------------------------------------------------------
+# Auth
+# ---------------------------------------------------------------------------
+
+def require_api_key(x_api_key: Optional[str] = Header(default=None)) -> None:
+    """Xác thực bằng API key qua header X-API-Key (bỏ qua nếu API_KEY rỗng)."""
+    if not API_KEY:
+        return
+    if not x_api_key or not secrets.compare_digest(x_api_key, API_KEY):
+        raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
 
 # ---------------------------------------------------------------------------
 # Schemas
 # ---------------------------------------------------------------------------
 
+_ID_PATTERN = r"^[A-Za-z0-9_.\-]{1,64}$"
+
+
 class ChatRequest(BaseModel):
-    bot_id: Optional[str] = "bot_Legal_VN"
-    user_id: str
-    message: str
+    bot_id: Optional[str] = Field(default="bot_Legal_VN", pattern=_ID_PATTERN)
+    user_id: str = Field(pattern=_ID_PATTERN)
+    message: str = Field(min_length=1, max_length=MAX_MESSAGE_LENGTH)
 
 
 class RetrievalRequest(BaseModel):
-    query: str
-    top_k_search: int = TOP_K_SEARCH
-    top_k_rerank: int = TOP_K_RERANK
+    query: str = Field(min_length=1, max_length=MAX_MESSAGE_LENGTH)
+    top_k_search: int = Field(default=TOP_K_SEARCH, ge=1, le=MAX_TOP_K_SEARCH)
+    top_k_rerank: int = Field(default=TOP_K_RERANK, ge=1, le=MAX_TOP_K_RERANK)
 
 
 # ---------------------------------------------------------------------------
@@ -242,23 +274,25 @@ def root():
     return {"status": "ok", "service": "Legal QA API v2.1"}
 
 
-@app.post("/retrieval")
+@app.post("/retrieval", dependencies=[Depends(require_api_key)])
 def retrieval(req: RetrievalRequest):
     """
     Test/debug endpoint: hybrid search + rerank, không qua LLM.
-    Trả về toàn bộ top_k docs với metadata đầy đủ.
+    Chỉ khả dụng khi ENABLE_DEBUG_ENDPOINTS=true.
     """
+    if not ENABLE_DEBUG_ENDPOINTS:
+        raise HTTPException(status_code=404, detail="Not found")
     try:
         candidates: List[Dict] = _retriever.search(req.query, top_k=req.top_k_search)
         top_docs: List[Dict]   = _reranker.rerank(req.query, candidates, top_k=req.top_k_rerank)
         results = [_format_source(d, i) for i, d in enumerate(top_docs, 1)]
         return {"query": req.query, "results": results}
-    except Exception as e:
-        logger.error("Retrieval error: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        logger.exception("Retrieval error")
+        raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@app.post("/chat/complete")
+@app.post("/chat/complete", dependencies=[Depends(require_api_key)])
 def complete(req: ChatRequest):
     """
     Chat endpoint — xử lý đồng bộ.
@@ -281,11 +315,11 @@ def complete(req: ChatRequest):
       5. Guard: đảm bảo answer không bao giờ rỗng
       6. Lưu câu trả lời + trả về response
     """
-    # 1. Validate
-    if not req.user_id or not req.message:
-        raise HTTPException(status_code=400, detail="user_id và message là bắt buộc")
+    # 1. Validate (ràng buộc định dạng/độ dài đã do pydantic kiểm tra)
+    if not req.message.strip():
+        raise HTTPException(status_code=400, detail="message không được để trống")
 
-    logger.info("Request: user=%s bot=%s | '%s'", req.user_id, req.bot_id, req.message[:60])
+    logger.info("Request: user=%s bot=%s", req.user_id, req.bot_id)
 
     # 2. Session + lưu câu hỏi
     conv_id = get_or_create_conversation_id(req.bot_id, req.user_id)
@@ -328,7 +362,7 @@ def complete(req: ChatRequest):
             "Xin lỗi, hệ thống đang gặp sự cố. "
             "Vui lòng thử lại sau hoặc liên hệ hỗ trợ."
         )
-        logger.error("Empty answer after all processing for message: '%s'", req.message[:60])
+        logger.error("Empty answer after all processing (user=%s)", req.user_id)
 
     # 6. Lưu câu trả lời
     save_message(conv_id, req.bot_id, req.user_id, answer, is_user=False)

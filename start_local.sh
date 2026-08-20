@@ -91,8 +91,8 @@ echo ""
 echo -e "${YELLOW}[BƯỚC 5] Khởi động Chatbot UI (Streamlit :8501)${NC}"
 cd "$PROJECT_DIR/chatbot-ui"
 streamlit run chat_interface.py \
-    --server.port 8501 \
-    --server.address 0.0.0.0 \
+    --server.port "${UI_PORT:-8501}" \
+    --server.address "${UI_ADDRESS:-127.0.0.1}" \
     --theme.base light &
 UI_PID=$!
 echo -e "${GREEN}✅ Chatbot UI PID: $UI_PID${NC}"

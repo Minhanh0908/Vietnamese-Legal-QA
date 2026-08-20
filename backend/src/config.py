@@ -39,6 +39,26 @@ REDIS_PORT = int(os.getenv("REDIS_PORT", 6379))
 TOP_K_SEARCH = int(os.getenv("TOP_K_SEARCH", 30))
 TOP_K_RERANK = int(os.getenv("TOP_K_RERANK", 5))
 
+# Giới hạn cứng cho tham số client gửi lên (chống lạm dụng tài nguyên)
+MAX_TOP_K_SEARCH = int(os.getenv("MAX_TOP_K_SEARCH", 100))
+MAX_TOP_K_RERANK = int(os.getenv("MAX_TOP_K_RERANK", 20))
+MAX_MESSAGE_LENGTH = int(os.getenv("MAX_MESSAGE_LENGTH", 2000))
+
 # === App ===
-APP_HOST = os.getenv("APP_HOST", "0.0.0.0")
+APP_HOST = os.getenv("APP_HOST", "127.0.0.1")
 APP_PORT = int(os.getenv("APP_PORT", 8002))
+
+# === Security ===
+# API key bắt buộc cho các endpoint chat/retrieval (header: X-API-Key).
+# Để rỗng chỉ khi chạy local trên loopback.
+API_KEY = os.getenv("API_KEY", "")
+
+
+def _env_flag(name: str, default: str = "false") -> bool:
+    return os.getenv(name, default).strip().lower() in ("1", "true", "yes", "on")
+
+
+# OpenAPI/Swagger chỉ bật khi phát triển
+ENABLE_DOCS = _env_flag("ENABLE_DOCS")
+# Endpoint debug /retrieval chỉ bật khi cần đánh giá module truy xuất
+ENABLE_DEBUG_ENDPOINTS = _env_flag("ENABLE_DEBUG_ENDPOINTS")
