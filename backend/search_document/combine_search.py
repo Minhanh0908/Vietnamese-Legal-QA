@@ -9,7 +9,6 @@ from typing import List, Dict
 
 from search_document.search_with_bge import BGESearch
 from search_document.search_elastic import search_bm25
-from config import ES_INDEX
 
 logger = logging.getLogger("hybrid_search")
 
@@ -62,7 +61,7 @@ class CombinedSearch:
             logger.error("BGE search error: %s", e)
 
         try:
-            bm25_results = search_bm25(ES_INDEX, query, top_k=BM25_K)
+            bm25_results = search_bm25(query, top_k=BM25_K)
             logger.info("BM25: %d results", len(bm25_results))
         except Exception as e:
             logger.error("BM25 search error: %s", e)

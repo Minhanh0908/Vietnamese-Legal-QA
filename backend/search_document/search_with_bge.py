@@ -9,6 +9,7 @@ import requests
 from typing import List, Dict
 
 from config import QDRANT_URL, QDRANT_API_KEY, QDRANT_COLLECTION, BGE_API_URL
+from doc_utils import build_retrieval_result
 from qdrant_client import QdrantClient, models
 
 logger = logging.getLogger("bge_search")
@@ -51,15 +52,7 @@ class BGESearch:
         outputs = []
         for rank, p in enumerate(results.points, 1):
             payload = p.payload
-            outputs.append({
-                "rank":      rank,
-                "score":     p.score,
-                "chunk_id":  payload.get("chunk_id", ""),
-                "law_title": payload.get("law_title", ""),
-                "path":      payload.get("path_string", ""),
-                "content":   payload.get("content", ""),
-                "url":       payload.get("url", ""),
-            })
+            outputs.append(build_retrieval_result(payload, rank, p.score))
 
         logger.info(f"BGE search: {len(outputs)} results")
         return outputs
