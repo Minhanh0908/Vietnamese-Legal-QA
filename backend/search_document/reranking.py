@@ -9,6 +9,7 @@ import requests
 from typing import List, Dict
 
 from config import BGE_API_URL
+from errors import RerankError
 
 logger = logging.getLogger("bge_reranker")
 
@@ -22,22 +23,64 @@ class BGEReranker:
         if not docs:
             return []
 
-        documents = [d["content"] for d in docs]
+        valid_docs = [d for d in docs if isinstance(d.get("content"), str)]
+        missing_content = len(docs) - len(valid_docs)
+        if missing_content:
+            logger.warning(
+                "Skipped %d reranker input docs missing content", missing_content
+            )
+        if not valid_docs:
+            return []
 
-        resp = requests.post(
-            f"{self.api_url}/rerank",
-            json={"query": query, "documents": documents, "top_k": top_k},
-            timeout=60,
-        )
-        resp.raise_for_status()
-        results = resp.json()["results"]
+        documents = [d["content"] for d in valid_docs]
 
-        content_to_doc = {d["content"]: d for d in docs}
+        try:
+            resp = requests.post(
+                f"{self.api_url}/rerank",
+                json={"query": query, "documents": documents, "top_k": top_k},
+                timeout=60,
+            )
+            resp.raise_for_status()
+        except requests.RequestException as e:
+            logger.error("Reranker request error: %s", e, exc_info=True)
+            raise RerankError("Reranker request failed") from e
+
+        try:
+            response_data = resp.json()
+            results = response_data["results"]
+            if not isinstance(results, list):
+                raise TypeError("results is not a list")
+        except (KeyError, TypeError, ValueError) as e:
+            logger.error("Reranker returned an invalid response: %s", e, exc_info=True)
+            raise RerankError("Reranker returned an invalid response") from e
+
+        content_to_doc = {d["content"]: d for d in valid_docs}
         reranked = []
+        unmatched = 0
         for r in results:
-            doc = content_to_doc.get(r["document"], {}).copy()
+            if (
+                not isinstance(r, dict)
+                or "document" not in r
+                or "score" not in r
+                or not isinstance(r.get("document"), str)
+            ):
+                logger.error("Reranker result is missing a string document or score")
+                raise RerankError(
+                    "Reranker result is missing a string document or score"
+                )
+            doc = content_to_doc.get(r["document"])
+            if doc is None:
+                unmatched += 1
+                continue
+            doc = doc.copy()
             doc["rerank_score"] = r["score"]
             reranked.append(doc)
+
+        if unmatched:
+            logger.warning("Skipped %d unmatched reranker results", unmatched)
+        if results and not reranked:
+            logger.error("Reranker returned no matching input documents")
+            raise RerankError("Reranker results did not match input documents")
 
         logger.info(f"Reranker: {len(docs)} → top {len(reranked)}")
         return reranked
