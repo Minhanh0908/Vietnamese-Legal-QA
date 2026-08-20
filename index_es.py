@@ -1,9 +1,15 @@
+import os
+import sys
+
+# Cho phép script standalone dùng tiện ích chung trong backend/src.
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "backend", "src"))
+
 import json
 from tqdm import tqdm
 from elasticsearch import Elasticsearch
 from elasticsearch.helpers import bulk
-from underthesea import word_tokenize
 from multiprocessing import Pool, cpu_count
+from text_utils import preprocess_vietnamese
 
 # CONFIG
 ES_URL      = "http://127.0.0.1:9200"
@@ -44,9 +50,7 @@ print("Index created!")
 
 # PREPROCESS
 def preprocess(text):
-    if not text:
-        return ""
-    return word_tokenize(text.lower(), format="text")
+    return preprocess_vietnamese(text)
 
 def build_doc(item):
     search_text = f"{item['path_string']} {item['content']}"

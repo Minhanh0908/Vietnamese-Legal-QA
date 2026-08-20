@@ -124,7 +124,8 @@ def get_domain(url):
 
 def get_favicon(url):
     try:
-        domain = urlparse(url).netloc
+        domain = get_domain(url)
+        if not domain: return ""
         return f"https://www.google.com/s2/favicons?domain={domain}&sz=32"
     except: return ""
 

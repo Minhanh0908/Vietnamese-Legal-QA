@@ -9,9 +9,10 @@ import logging
 from typing import List, Dict
 
 from elasticsearch import Elasticsearch
-from underthesea import word_tokenize
 
 from config import ES_HOST, ES_INDEX
+from doc_utils import build_retrieval_result
+from text_utils import preprocess_vietnamese
 
 logger = logging.getLogger("bm25_search")
 
@@ -31,7 +32,7 @@ def _get_client() -> Elasticsearch:
 
 def _preprocess(query: str) -> str:
     """Lowercase + Vietnamese word tokenization."""
-    return word_tokenize(query.lower().strip(), format="text")
+    return preprocess_vietnamese(query)
 
 
 def search_bm25(query: str, top_k: int = 100) -> List[Dict]:
@@ -66,16 +67,7 @@ def search_bm25(query: str, top_k: int = 100) -> List[Dict]:
     results = []
     for rank, hit in enumerate(response["hits"]["hits"], 1):
         src = hit["_source"]
-        results.append({
-            "rank":      rank,
-            "score":     hit["_score"],
-            "law_id":    src.get("law_id", ""),
-            "chunk_id":  src.get("chunk_id", ""),
-            "law_title": src.get("law_title", ""),
-            "path":      src.get("path_string", ""),
-            "content":   src.get("content", ""),
-            "url":       src.get("url", ""),
-        })
+        results.append(build_retrieval_result(src, rank, hit["_score"]))
 
     logger.info("BM25 search: %d results", len(results))
     return results
